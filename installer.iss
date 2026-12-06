@@ -3,7 +3,7 @@
 #define MyAppVersion "1.0.0"
 #define MyAppPublisher "UnifySuite (Alan Dave)"
 #define MyAppURL "https://github.com/UnifySuite/MultimediaConverter"
-#define MyAppExeName "UnifySuite-MultimediaConverter.exe"
+#define MyAppExeName "MultimediaConverter.exe"
 
 [Setup]
 AppId={{A1B2C3D4-4A10-4E10-9F11-000000000010}
@@ -23,7 +23,7 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=Output
-OutputBaseFilename=UnifySuite-MultimediaConverter-Setup
+OutputBaseFilename=MultimediaConverter-Setup
 SetupIconFile=assets\hub\UnifySuite.ico
 Compression=lzma2
 SolidCompression=yes
@@ -38,7 +38,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "dist\UnifySuite-MultimediaConverter\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\MultimediaConverter\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

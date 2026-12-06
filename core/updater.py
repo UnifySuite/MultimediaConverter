@@ -36,9 +36,9 @@ from PyQt6.QtWidgets import (
 APP_NAME = 'Convertidor Multimedia'
 APP_ID = 'media'
 GITHUB_REPO = 'UnifySuite/MultimediaConverter'
-DEFAULT_VERSION = '1.3.7'
-FALLBACK_SETUP_ASSET = 'UnifySuite-MultimediaConverter-Setup.exe'
-FALLBACK_ZIP_ASSET = 'UnifySuite-MultimediaConverter.zip'
+DEFAULT_VERSION = '1.3.8'
+FALLBACK_SETUP_ASSET = 'MultimediaConverter-Setup.exe'
+FALLBACK_ZIP_ASSET = 'MultimediaConverter.zip'
 EXCLUDED_ASSETS = ()
 
 API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
