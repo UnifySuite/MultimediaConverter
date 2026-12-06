@@ -1,7 +1,7 @@
 """
 apps/media_converter/i18n.py
 ────────────────────────────
-Gestor de internacionalización ligero para MediaHub-MultimediaConverter.
+Gestor de internacionalización ligero para UnifySuite-MultimediaConverter.
 """
 
 import os
@@ -13,7 +13,7 @@ _CURRENT_LANG = None
 
 STRINGS = {
     "es": {
-        "app_title": "Convertidor Multimedia — Media Hub",
+        "app_title": "Convertidor Multimedia — UnifySuite",
         "header_title": "Convertidor Multimedia",
         "header_subtitle": "Suite de conversión y edición",
         "nav_video": "Video",
@@ -28,7 +28,7 @@ STRINGS = {
         "btn_exit": "Salir",
     },
     "en": {
-        "app_title": "Multimedia Converter — Media Hub",
+        "app_title": "Multimedia Converter — UnifySuite",
         "header_title": "Multimedia Converter",
         "header_subtitle": "Conversion and editing suite",
         "nav_video": "Video",
@@ -59,7 +59,7 @@ def get_current_language() -> str:
                 return _CURRENT_LANG
 
     # 2. Environment variables
-    for env_var in ("MEDIAHUB_APP_LANG", "MEDIAHUB_LANG", "LANG"):
+    for env_var in ("UNIFYSUITE_APP_LANG", "UNIFYSUITE_LANG", "LANG"):
         val = os.environ.get(env_var, "").lower()
         if val.startswith("es"):
             _CURRENT_LANG = "es"

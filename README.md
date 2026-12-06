@@ -1,6 +1,6 @@
-﻿# 🎞️ MediaHub — Multimedia Converter
+﻿# 🎞️ UnifySuite — Multimedia Converter
 
-Herramienta de conversión multimedia standalone parte del ecosistema **Media Hub**.
+Herramienta de conversión multimedia standalone parte del ecosistema **UnifySuite**.
 Convierte Audio, Video e Imágenes en modo individual o por lotes con aceleración por GPU.
 
 ## Herramientas incluidas
@@ -25,4 +25,4 @@ python main.py
 - FFmpeg instalado en el PATH
 - Windows 10/11
 
-> Parte del ecosistema [Media Hub](https://github.com/Media-Hub-Site)
+> Parte del ecosistema [UnifySuite](https://github.com/UnifySuite)
