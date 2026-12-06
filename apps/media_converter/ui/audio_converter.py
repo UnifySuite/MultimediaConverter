@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt
 from apps.media_converter.converters import conversion as Conversion
+from apps.media_converter.ui.output_utils import prepare_output_directory
 from apps.media_converter.ui.ui_theme import (
     get_app_colors,
     get_button_style,
@@ -268,11 +269,14 @@ class AudioConverter(QWidget):
             return
 
         if self.batch_files:
-            if len(self.batch_files) > 5:
-                folder_name = "Conversion_Masiva_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-                output_dir = os.path.join(output_dir, folder_name)
-                if not os.path.exists(output_dir):
-                    os.makedirs(output_dir)
+            output_dir = prepare_output_directory(
+                self,
+                output_dir,
+                batch_count=len(self.batch_files),
+                prefix="Conversion_Masiva_",
+            )
+            if not output_dir:
+                return
                     
             to_format = self.to_combo.currentText()
             converted = 0

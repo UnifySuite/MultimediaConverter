@@ -23,9 +23,9 @@ def _prepare_dest(ruta_destino: str) -> str:
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 
     if not os.path.isabs(ruta_destino):
-        ruta_abs = os.path.join(repo_root, ruta_destino)
+        ruta_abs = os.path.normpath(os.path.join(repo_root, ruta_destino))
     else:
-        ruta_abs = ruta_destino
+        ruta_abs = os.path.normpath(ruta_destino)
 
     parent = os.path.dirname(ruta_abs)
     if parent == '':
