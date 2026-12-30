@@ -1,13 +1,16 @@
 import sys
 import os
-import datetime
-import subprocess
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QLabel, QPushButton, QVBoxLayout, QFileDialog, QMessageBox, QComboBox, QHBoxLayout
 )
 from PyQt6.QtCore import Qt
 from apps.media_converter.converters import conversion as Conversion
-from apps.media_converter.ui.output_utils import prepare_output_directory
+from apps.media_converter.ui.output_utils import (
+    BatchConversionWorker,
+    open_output_folder,
+    prepare_output_directory,
+    unique_output_path,
+)
 from apps.media_converter.ui.ui_theme import (
     get_app_colors,
     get_button_style,
@@ -164,15 +167,11 @@ class AudioConverter(QWidget):
         self.from_combo.setStyleSheet(get_combo_style())
         self.to_combo.setStyleSheet(get_combo_style())
 
-        for i in range(combo_layout.count()):
-            widget = combo_layout.itemAt(i).widget()
-            if isinstance(widget, QLabel):
-                widget.setStyleSheet(f"color: {self._colors['text_muted']};")
-
         self.layout.addWidget(card)
         self.setLayout(self.layout)
         self.file_path = None
         self.batch_files = []
+        self.worker = None
 
     def open_batch_manager(self):
         if self.batch_files:
@@ -183,14 +182,14 @@ class AudioConverter(QWidget):
                 self.batch_files = dialog.get_files()
                 if len(self.batch_files) == 0:
                     self.remove_file()
-                elif len(self.batch_files) == 1:
-                    self.file_label.setText(os.path.basename(self.batch_files[0]))
                 else:
-                    self.file_label.setText(f"{len(self.batch_files)} audios seleccionados")
+                    self._refresh_label_and_combos()
 
     def select_file(self):
         file_dialog = QFileDialog()
-        file_paths, _ = file_dialog.getOpenFileNames(self, "Seleccionar Archivos de Audio", "", "Audio (*.mp3 *.wav *.flac *.ogg *.m4a)")
+        file_paths, _ = file_dialog.getOpenFileNames(
+            self, "Seleccionar Archivos de Audio", "", "Audio (*.mp3 *.wav *.flac *.ogg *.m4a *.mpeg)"
+        )
         if file_paths:
             self.file_path = None
             for fp in file_paths:
@@ -235,9 +234,14 @@ class AudioConverter(QWidget):
         if not folder_path:
             return
 
-        valid_exts = {".mp3", ".wav", ".flac", ".ogg", ".m4a"}
+        valid_exts = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".mpeg"}
         self.file_path = None
-        for name in os.listdir(folder_path):
+        try:
+            entries = os.listdir(folder_path)
+        except OSError as exc:
+            QMessageBox.warning(self, "Error al leer carpeta", f"No se pudo acceder a la carpeta:\n{exc}")
+            return
+        for name in entries:
             file_path = os.path.join(folder_path, name)
             if os.path.isfile(file_path) and os.path.splitext(name)[1].lower() in valid_exts:
                 if file_path not in self.batch_files:
@@ -264,121 +268,88 @@ class AudioConverter(QWidget):
         return QFileDialog.getExistingDirectory(self, "Seleccionar carpeta de salida")
 
     def convert_file(self):
+        if not self.batch_files:
+            QMessageBox.warning(self, "Advertencia", "Por favor selecciona un archivo primero.")
+            return
+
         output_dir = self.choose_output_folder()
         if not output_dir:
             return
 
-        if self.batch_files:
-            output_dir = prepare_output_directory(
-                self,
-                output_dir,
-                batch_count=len(self.batch_files),
-                prefix="Conversion_Masiva_",
-            )
-            if not output_dir:
-                return
-                    
-            to_format = self.to_combo.currentText()
-            converted = 0
-            skipped = 0
-            failed = 0
-            total = len(self.batch_files)
-            was_cancelled = False
-            
-            from core.ui.advanced_progress import AdvancedProgressDialog
-            progress = AdvancedProgressDialog("Convirtiendo audios...", total, self)
-            progress.show()
-            QApplication.processEvents()
+        output_dir = prepare_output_directory(
+            self,
+            output_dir,
+            batch_count=len(self.batch_files),
+            prefix="Conversion_Masiva_",
+        )
+        if not output_dir:
+            return
 
-            try:
-                for idx, source in enumerate(self.batch_files, start=1):
-                    while progress.is_paused and not progress.is_cancelled:
-                        import time
-                        time.sleep(0.1)
-                        QApplication.processEvents()
-                        
-                    if progress.is_cancelled:
-                        was_cancelled = True
-                        break
-                        
-                    from_format = os.path.splitext(source)[1].lstrip(".").lower()
-                    if from_format == "mpeg":
-                        from_format = "mp3"
-                    if from_format == to_format:
-                        skipped += 1
-                    else:
-                        base = os.path.splitext(os.path.basename(source))[0]
-                        destino_path = os.path.join(output_dir, f"{base}.{to_format}")
-                        result = Conversion.AudioFormats.convertir(source, destino_path, formato_destino=to_format)
-                        if str(result).startswith("✅"):
-                            converted += 1
-                        else:
-                            failed += 1
+        to_format = self.to_combo.currentText()
+        total = len(self.batch_files)
 
-                    progress.setLabelText(f"Convirtiendo audios... ({idx}/{total})")
-                    progress.setValue(idx)
-                    QApplication.processEvents()
-            finally:
-                progress.close()
+        from core.ui.advanced_progress import AdvancedProgressDialog
+        progress = AdvancedProgressDialog("Convirtiendo audios...", total, self)
+
+        def _process_one(source, used_paths):
+            from_format = os.path.splitext(source)[1].lstrip(".").lower()
+            if from_format == "mpeg":
+                from_format = "mp3"
+            if from_format == to_format:
+                return "skipped", None, None
+            base = os.path.splitext(os.path.basename(source))[0]
+            destino_path = unique_output_path(output_dir, base, to_format, used_paths)
+            result = Conversion.AudioFormats.convertir(source, destino_path, formato_destino=to_format)
+            if str(result).startswith("✅"):
+                return "converted", destino_path, None
+            return "failed", None, str(result)
+
+        self.convert_button.setEnabled(False)
+        self.worker = BatchConversionWorker(
+            self.batch_files,
+            _process_one,
+            label_prefix="Convirtiendo audios...",
+            parent=self,
+        )
+        progress.pause_toggled.connect(self.worker.set_paused)
+        progress.cancel_requested.connect(self.worker.request_cancel)
+        self.worker.progress.connect(lambda idx, text: (progress.setLabelText(text), progress.setValue(idx)))
+
+        def _on_finished(summary: dict):
+            progress.finish_and_close()
+            self.convert_button.setEnabled(bool(self.batch_files))
+            converted = summary["converted"]
+            skipped = summary["skipped"]
+            failed = summary["failed"]
+            errors = summary["errors"]
+            was_cancelled = summary["was_cancelled"]
 
             msg = f"Convertidos: {converted}\nFallidos: {failed}"
             if skipped > 0:
                 msg += f"\n\nSe omitieron {skipped} audios porque ya estaban en formato {to_format.upper()}."
+            if errors:
+                preview = "\n".join(errors[:5])
+                if len(errors) > 5:
+                    preview += f"\n... y {len(errors) - 5} error(es) más."
+                msg += f"\n\nDetalle de errores:\n{preview}"
 
             if was_cancelled:
                 QMessageBox.warning(
                     self,
                     "Conversión Cancelada",
-                    f"Proceso cancelado por el usuario.\nSe completaron {converted} archivos de {total} antes de cancelar."
+                    f"Proceso cancelado por el usuario.\nSe completaron {converted} archivos de {total} antes de cancelar.",
                 )
+            elif failed > 0 and converted == 0:
+                QMessageBox.critical(self, "Error en la conversión", msg)
             else:
-                QMessageBox.information(
-                    self,
-                    "Conversión masiva",
-                    msg,
-                )
-            try:
-                os.startfile(output_dir)
-            except Exception:
-                try:
-                    subprocess.Popen(["xdg-open", output_dir])
-                except Exception:
-                    pass
-            return
+                QMessageBox.information(self, "Conversión de audio", msg)
 
-        if not self.file_path:
-            QMessageBox.warning(self, "Advertencia", "Por favor selecciona un archivo primero.")
-            return
-        from_format = self.from_combo.currentText()
-        to_format = self.to_combo.currentText()
-        if from_format == to_format:
-            QMessageBox.warning(self, "Advertencia", "El formato de origen y destino no pueden ser iguales.")
-            return
-        base = os.path.splitext(os.path.basename(self.file_path))[0]
-        destino_path = os.path.join(output_dir, f"{base}.{to_format}")
+            if converted > 0:
+                open_output_folder(output_dir)
 
-        from core.ui.advanced_progress import AdvancedProgressDialog
-        progress = AdvancedProgressDialog("Convirtiendo audio...", 1, self)
+        self.worker.finished_batch.connect(_on_finished)
         progress.show()
-        QApplication.processEvents()
-
-        try:
-            resultado = Conversion.AudioFormats.convertir(self.file_path, destino_path, formato_destino=to_format)
-        finally:
-            progress.close()
-
-        if resultado.startswith('✅'):
-            QMessageBox.information(self, "Éxito", resultado)
-        else:
-            QMessageBox.critical(self, "Error", resultado)
-
-        try:
-            os.startfile(output_dir)
-        except Exception:
-            try:
-                subprocess.Popen(['xdg-open', output_dir])
-            except Exception:
-                pass
+        self.worker.start()
 
     def go_back(self):
         if hasattr(self, "parent_navigator") and self.parent_navigator:

@@ -45,28 +45,11 @@ def _c(key: str) -> str:
     return _tm().app_colors()[key]
 
 
-# Colour tokens dict (used inline in some windows with APP_COLORS["key"])
-APP_COLORS = _tm().app_colors()   # snapshot; windows that need live colors call ThemeManager directly
+# Colour tokens dict (snapshot; windows that need live colors call get_app_colors())
+APP_COLORS = _tm().app_colors()
 
 
-# Style strings (these work fine because each window calls them at __init__ time)
-@property
-def BUTTON_STYLE():        return _s("button")
-@property
-def SOFT_BUTTON_STYLE():   return _s("soft_button")
-@property
-def REMOVE_BUTTON_STYLE(): return _s("remove_button")
-@property
-def CONVERT_BUTTON_STYLE():return _s("convert_button")
-@property
-def FFMPEG_BUTTON_STYLE(): return _s("ffmpeg_button")
-@property
-def COMBO_STYLE():         return _s("combo")
-@property
-def DROP_LABEL_STYLE():    return _s("drop_label")
-
-
-# ── Plain functions (preferred – windows can call these to get current styles) ─
+# ── Plain functions (preferred – windows call these to get current styles) ────
 
 def get_button_style()        -> str: return _s("button")
 def get_soft_button_style()   -> str: return _s("soft_button")
@@ -78,10 +61,7 @@ def get_drop_label_style()    -> str: return _s("drop_label")
 def get_app_colors()          -> dict: return _tm().app_colors()
 
 
-# ── Backwards-compat string constants (light-mode values, used as fallback) ──
-# Many widgets set these once at startup; they'll pick up the correct value
-# because ThemeManager defaults to light mode.  When dark mode is active the
-# window's __init__ runs after the toggle, so _tm() returns the dark palette.
+# ── Backwards-compat string constants ─────────────────────────────────────────
 
 BUTTON_STYLE        = get_button_style()
 SOFT_BUTTON_STYLE   = get_soft_button_style()

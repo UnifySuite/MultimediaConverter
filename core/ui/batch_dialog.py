@@ -4,14 +4,22 @@ from PyQt6.QtWidgets import (
     QListWidgetItem, QAbstractItemView, QCheckBox
 )
 from PyQt6.QtCore import Qt
-from core.ui.hub_theme import HUB_WINDOW_STYLE
+from core.theme_manager import ThemeManager
+
 
 class BatchDialog(QDialog):
     def __init__(self, batch_files, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Administrar Archivos en Lote")
         self.resize(500, 420)
-        self.setStyleSheet(HUB_WINDOW_STYLE)
+        self._colors = ThemeManager.instance().app_colors()
+        self.setStyleSheet(f"""
+            QDialog {{
+                background-color: {self._colors['bg']};
+                color: {self._colors['text_main']};
+                font-family: "Segoe UI", "Inter", sans-serif;
+            }}
+        """)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
         
         self.original_files = list(batch_files)
@@ -27,107 +35,113 @@ class BatchDialog(QDialog):
         
         # Label de conteo (dinámico)
         self.count_label = QLabel()
-        self.count_label.setStyleSheet("color: white; font-weight: bold; font-size: 12pt;")
+        self.count_label.setStyleSheet(f"color: {self._colors['text_main']}; font-weight: bold; font-size: 12pt; background: transparent;")
         self._update_count_label()
         layout.addWidget(self.count_label)
-        
+
         # Checkbox "Seleccionar todos"
         self.select_all_check = QCheckBox("Seleccionar todos")
-        self.select_all_check.setStyleSheet("""
-            QCheckBox {
-                color: #ccc;
+        self.select_all_check.setStyleSheet(f"""
+            QCheckBox {{
+                color: {self._colors['text_muted']};
                 font-size: 10pt;
+                font-weight: 600;
                 spacing: 8px;
-            }
-            QCheckBox::indicator {
+            }}
+            QCheckBox::indicator {{
                 width: 16px;
                 height: 16px;
                 border-radius: 4px;
-                border: 2px solid #666;
-                background-color: #2b2b36;
-            }
-            QCheckBox::indicator:checked {
-                background-color: #5d5dff;
-                border-color: #5d5dff;
-            }
-            QCheckBox::indicator:hover {
-                border-color: #5d5dff;
-            }
+                border: 2px solid {self._colors['border']};
+                background-color: {self._colors['card']};
+            }}
+            QCheckBox::indicator:checked {{
+                background-color: {self._colors['accent']};
+                border-color: {self._colors['accent']};
+            }}
+            QCheckBox::indicator:hover {{
+                border-color: {self._colors['accent']};
+            }}
         """)
         self.select_all_check.stateChanged.connect(self.on_select_all_changed)
         layout.addWidget(self.select_all_check)
-        
+
         # List Widget
         self.list_widget = QListWidget()
         self.list_widget.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.list_widget.setStyleSheet("""
-            QListWidget {
-                background-color: #2b2b36;
-                color: white;
-                border: 1px solid #444;
+        self.list_widget.setStyleSheet(f"""
+            QListWidget {{
+                background-color: {self._colors['card']};
+                color: {self._colors['text_main']};
+                border: 1px solid {self._colors['border']};
                 border-radius: 8px;
                 padding: 5px;
-                font-size: 11pt;
-            }
-            QListWidget::item {
+                font-size: 10.5pt;
+            }}
+            QListWidget::item {{
                 padding: 8px;
-                border-bottom: 1px solid #3a3a46;
-            }
-            QListWidget::item:selected {
-                background-color: #5d5dff;
+                border-bottom: 1px solid {self._colors['border']};
+            }}
+            QListWidget::item:selected {{
+                background-color: {self._colors['accent']};
+                color: {self._colors['accent_text']};
                 border-radius: 4px;
-            }
+            }}
         """)
         self.list_widget.itemSelectionChanged.connect(self.on_selection_changed)
         self.update_list()
         layout.addWidget(self.list_widget)
-        
+
         # Buttons
         btn_layout = QHBoxLayout()
-        
+
         self.remove_btn = QPushButton("Quitar Seleccionados")
         self.remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.remove_btn.setStyleSheet("""
             QPushButton {
-                background-color: #ff4d4d;
+                background-color: #e74c3c;
                 color: white;
-                border-radius: 6px;
-                padding: 10px;
+                border: none;
+                border-radius: 8px;
+                padding: 9px 14px;
                 font-weight: bold;
             }
             QPushButton:hover { background-color: #ff6666; }
-            QPushButton:pressed { background-color: #cc0000; }
+            QPushButton:pressed { background-color: #c0392b; }
         """)
         self.remove_btn.clicked.connect(self.remove_selected)
         btn_layout.addWidget(self.remove_btn)
-        
+
         btn_layout.addStretch()
-        
+
         self.cancel_btn = QPushButton("Cancelar")
         self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.cancel_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #444;
-                color: white;
-                border-radius: 6px;
-                padding: 10px;
-            }
-            QPushButton:hover { background-color: #555; }
+        self.cancel_btn.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {self._colors['accent_soft']};
+                color: {self._colors['text_main']};
+                border: 1px solid {self._colors['border']};
+                border-radius: 8px;
+                padding: 9px 14px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{ background-color: {self._colors['border']}; }}
         """)
         self.cancel_btn.clicked.connect(self.reject)
         btn_layout.addWidget(self.cancel_btn)
-        
+
         self.accept_btn = QPushButton("Guardar Cambios")
         self.accept_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.accept_btn.setStyleSheet("""
             QPushButton {
-                background-color: #4CAF50;
-                color: white;
-                border-radius: 6px;
-                padding: 10px;
+                background-color: #2ecc71;
+                color: #0d3320;
+                border: 1px solid #27ae60;
+                border-radius: 8px;
+                padding: 9px 14px;
                 font-weight: bold;
             }
-            QPushButton:hover { background-color: #45a049; }
+            QPushButton:hover { background-color: #3dda80; }
         """)
         self.accept_btn.clicked.connect(self.accept)
         btn_layout.addWidget(self.accept_btn)

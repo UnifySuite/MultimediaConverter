@@ -82,12 +82,15 @@ def get_current_language() -> str:
             except Exception:
                 pass
 
-    # 4. Fallback sistema
+    # 4. Fallback sistema (evita locale.getdefaultlocale() deprecado desde Python 3.11)
     try:
-        lang, _ = locale.getdefaultlocale()
+        lang, _ = locale.getlocale()
         if lang and lang.lower().startswith("es"):
             _CURRENT_LANG = "es"
             return "es"
+        if lang and lang.lower().startswith("en"):
+            _CURRENT_LANG = "en"
+            return "en"
     except Exception:
         pass
 

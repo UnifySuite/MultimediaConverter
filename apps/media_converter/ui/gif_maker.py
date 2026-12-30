@@ -1,5 +1,4 @@
 import os
-import sys
 import subprocess
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -38,6 +37,10 @@ class GifConvertThread(QThread):
                 self.error.emit("No se encontró FFmpeg en el sistema.")
                 return
 
+            if os.path.normcase(os.path.abspath(self.input_path)) == os.path.normcase(os.path.abspath(self.output_path)):
+                self.error.emit("El archivo de salida no puede ser el mismo que el archivo de entrada.")
+                return
+
             self.progress.emit(25, "Analizando colores y generando paleta óptima...")
 
             startupinfo = None
@@ -62,10 +65,17 @@ class GifConvertThread(QThread):
             ]
 
             self.progress.emit(55, "Renderizando GIF en alta definición...")
-            proc = subprocess.run(cmd, startupinfo=startupinfo, capture_output=True, text=True)
+            proc = subprocess.run(
+                cmd,
+                startupinfo=startupinfo,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
 
             if proc.returncode != 0:
-                self.error.emit(f"Error generando el GIF:\n{proc.stderr[-400:]}")
+                self.error.emit(f"Error generando el GIF:\n{(proc.stderr or '')[-400:]}")
                 return
 
             self.progress.emit(100, "¡GIF creado con éxito!")
@@ -183,6 +193,24 @@ class GifMakerUI(QWidget):
         self.combo_res.setStyleSheet(get_combo_style())
         self.combo_res.addItems(["360 px (Ligero)", "480 px (Estándar)", "720 px (HD)", "Personalizado"])
         self.combo_res.setCurrentIndex(1)
+        self.combo_res.currentIndexChanged.connect(self._on_res_changed)
+
+        self.spin_custom_width = QSpinBox()
+        self.spin_custom_width.setRange(64, 1920)
+        self.spin_custom_width.setValue(480)
+        self.spin_custom_width.setSuffix(" px")
+        self.spin_custom_width.setVisible(False)
+        self.spin_custom_width.setStyleSheet(f"""
+            QSpinBox {{
+                background-color: {self._colors['card']};
+                color: {self._colors['text_main']};
+                border: 1px solid {self._colors['border']};
+                border-radius: 8px;
+                padding: 4px 8px;
+                font-weight: 600;
+                min-width: 85px;
+            }}
+        """)
 
         lbl_fps = QLabel("Fluidez (FPS):")
         lbl_fps.setStyleSheet(f"color: {self._colors['text_main']}; font-weight: 600;")
@@ -193,6 +221,7 @@ class GifMakerUI(QWidget):
 
         row_quality.addWidget(lbl_res)
         row_quality.addWidget(self.combo_res)
+        row_quality.addWidget(self.spin_custom_width)
         row_quality.addSpacing(20)
         row_quality.addWidget(lbl_fps)
         row_quality.addWidget(self.combo_fps)
@@ -236,7 +265,7 @@ class GifMakerUI(QWidget):
         self.btn_create_gif.setStyleSheet(f"""
             QPushButton {{
                 background-color: {self._colors['accent']};
-                color: #FFFFFF;
+                color: {self._colors['accent_text']};
                 border: none;
                 border-radius: 10px;
                 font-size: 11pt;
@@ -270,6 +299,9 @@ class GifMakerUI(QWidget):
             }}
         """)
 
+    def _on_res_changed(self, idx):
+        self.spin_custom_width.setVisible(idx == 3)
+
     def drag_enter_event(self, event: QDragEnterEvent):
         if event.mimeData().hasUrls():
             urls = event.mimeData().urls()
@@ -280,7 +312,8 @@ class GifMakerUI(QWidget):
         urls = event.mimeData().urls()
         if urls:
             path = urls[0].toLocalFile()
-            self._set_file(path)
+            if os.path.isfile(path) and path.lower().endswith((".mp4", ".mkv", ".mov", ".avi", ".webm")):
+                self._set_file(path)
 
     def select_file(self):
         file, _ = QFileDialog.getOpenFileName(
@@ -307,12 +340,19 @@ class GifMakerUI(QWidget):
         )
         if not output_path:
             return
+        if os.path.normcase(os.path.abspath(output_path)) == os.path.normcase(os.path.abspath(self.file_path)):
+            QMessageBox.warning(
+                self,
+                "Archivo de salida inválido",
+                "El archivo de salida no puede sobrescribir el video original.",
+            )
+            return
 
         start_sec = self.spin_start.value()
         dur_sec = self.spin_dur.value()
 
-        res_map = {0: 360, 1: 480, 2: 720, 3: 480}
-        width = res_map.get(self.combo_res.currentIndex(), 480)
+        res_map = {0: 360, 1: 480, 2: 720}
+        width = self.spin_custom_width.value() if self.combo_res.currentIndex() == 3 else res_map.get(self.combo_res.currentIndex(), 480)
 
         fps_map = {0: 15, 1: 24, 2: 30}
         fps = fps_map.get(self.combo_fps.currentIndex(), 24)

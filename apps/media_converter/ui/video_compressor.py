@@ -1,5 +1,5 @@
 import os
-import sys
+import shutil
 import subprocess
 import json
 from PyQt6.QtWidgets import (
@@ -18,9 +18,33 @@ from apps.media_converter.ui.ui_theme import (
 from apps.media_converter.converters.conversion import _find_ffmpeg
 
 
+def _resolve_ffprobe_path(ffmpeg_path: str | None) -> str | None:
+    """Resuelve ffprobe de forma segura sin reemplazar 'ffmpeg' en directorios padres."""
+    if ffmpeg_path:
+        ffmpeg_dir = os.path.dirname(os.path.abspath(ffmpeg_path))
+        ffmpeg_name = os.path.basename(ffmpeg_path)
+        if ffmpeg_name.lower() == "ffmpeg.exe":
+            candidate = os.path.join(ffmpeg_dir, "ffprobe.exe")
+            if os.path.isfile(candidate):
+                return candidate
+        elif ffmpeg_name.lower() == "ffmpeg":
+            candidate = os.path.join(ffmpeg_dir, "ffprobe")
+            if os.path.isfile(candidate):
+                return candidate
+        for probe_name in ("ffprobe.exe", "ffprobe"):
+            candidate = os.path.join(ffmpeg_dir, probe_name)
+            if os.path.isfile(candidate):
+                return candidate
+    for name in ("ffprobe", "ffprobe.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
 def _get_video_info(file_path: str, ffmpeg_path: str) -> dict:
     """Extrae duración (s), resolución y tamaño usando ffprobe o ffmpeg -i."""
-    ffprobe_path = ffmpeg_path.replace("ffmpeg.exe", "ffprobe.exe").replace("ffmpeg", "ffprobe")
+    ffprobe_path = _resolve_ffprobe_path(ffmpeg_path)
     duration = 0.0
     width = 0
     height = 0
@@ -31,13 +55,20 @@ def _get_video_info(file_path: str, ffmpeg_path: str) -> dict:
         startupinfo = subprocess.STARTUPINFO()
         startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
 
-    if os.path.exists(ffprobe_path):
+    if ffprobe_path and os.path.isfile(ffprobe_path):
         try:
             cmd = [
                 ffprobe_path, "-v", "quiet", "-print_format", "json",
                 "-show_format", "-show_streams", file_path
             ]
-            res = subprocess.run(cmd, capture_output=True, text=True, startupinfo=startupinfo)
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                startupinfo=startupinfo,
+            )
             if res.returncode == 0:
                 data = json.loads(res.stdout)
                 duration = float(data.get("format", {}).get("duration", 0))
@@ -56,13 +87,20 @@ def _get_video_info(file_path: str, ffmpeg_path: str) -> dict:
     try:
         import re
         cmd = [ffmpeg_path, "-i", file_path]
-        res = subprocess.run(cmd, capture_output=True, text=True, startupinfo=startupinfo)
-        m_dur = re.search(r"Duration:\s*(\d+):(\d+):(\d+\.?\d*)", res.stderr)
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            startupinfo=startupinfo,
+        )
+        m_dur = re.search(r"Duration:\s*(\d+):(\d+):(\d+\.?\d*)", res.stderr or "")
         if m_dur:
             h, m, s = m_dur.groups()
             duration = int(h) * 3600 + int(m) * 60 + float(s)
 
-        m_dim = re.search(r"Stream.*Video:.*,\s*(\d{2,5})x(\d{2,5})", res.stderr)
+        m_dim = re.search(r"Stream.*Video:.*,\s*(\d{2,5})x(\d{2,5})", res.stderr or "")
         if m_dim:
             width = int(m_dim.group(1))
             height = int(m_dim.group(2))
@@ -93,10 +131,13 @@ class VideoCompressThread(QThread):
                 self.error.emit("No se encontró FFmpeg en el sistema.")
                 return
 
+            if os.path.normcase(os.path.abspath(self.input_path)) == os.path.normcase(os.path.abspath(self.output_path)):
+                self.error.emit("El archivo de salida no puede ser el mismo que el archivo de entrada.")
+                return
+
             self.progress.emit(10, "Analizando video...")
             info = _get_video_info(self.input_path, ffmpeg_path)
             duration = info.get("duration", 0)
-            orig_size = info.get("size", 0)
 
             startupinfo = None
             if os.name == "nt":
@@ -110,26 +151,34 @@ class VideoCompressThread(QThread):
                 vf_filters.append("scale=-2:'min(480,ih)'")
             elif self.target_res == "360p":
                 vf_filters.append("scale=-2:'min(360,ih)'")
+            else:
+                vf_filters.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
 
-            if self.mode == "target_size" and duration > 0:
-                # Cálculo de bitrate objetivo: Total bits = target_MB * 8192 kbits
-                total_kbits = self.target_mb * 8192
+            if self.mode == "target_size":
+                if duration <= 0:
+                    self.error.emit(
+                        "No se pudo determinar la duración del video para calcular el tamaño objetivo. "
+                        "Prueba con el modo 'Nivel de compresión equilibrado (CRF)'."
+                    )
+                    return
+
+                # Reservar ~5% para overhead del contenedor MP4
+                total_kbits = self.target_mb * 8192 * 0.95
                 target_total_bitrate = int(total_kbits / duration)
-                audio_bitrate = min(128, max(48, int(target_total_bitrate * 0.15)))
+                audio_bitrate = min(128, max(32, int(target_total_bitrate * 0.15)))
                 video_bitrate = max(target_total_bitrate - audio_bitrate, 64)
 
                 self.progress.emit(30, "Comprimiendo video al tamaño seleccionado...")
                 cmd = [
                     ffmpeg_path, "-y", "-i", self.input_path,
-                    "-c:v", "libx264", "-b:v", f"{video_bitrate}k",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-b:v", f"{video_bitrate}k",
                     "-maxrate", f"{int(video_bitrate * 1.4)}k",
                     "-bufsize", f"{int(video_bitrate * 2)}k",
                     "-preset", "faster",
-                ]
-                if vf_filters:
-                    cmd += ["-vf", ",".join(vf_filters)]
-                cmd += [
+                    "-vf", ",".join(vf_filters),
                     "-c:a", "aac", "-b:a", f"{audio_bitrate}k",
+                    "-movflags", "+faststart",
                     self.output_path
                 ]
             else:
@@ -137,21 +186,27 @@ class VideoCompressThread(QThread):
                 self.progress.emit(30, "Optimizando video...")
                 cmd = [
                     ffmpeg_path, "-y", "-i", self.input_path,
-                    "-c:v", "libx264", "-crf", str(self.crf_value),
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-crf", str(self.crf_value),
                     "-preset", "faster",
-                ]
-                if vf_filters:
-                    cmd += ["-vf", ",".join(vf_filters)]
-                cmd += [
+                    "-vf", ",".join(vf_filters),
                     "-c:a", "aac", "-b:a", "128k",
+                    "-movflags", "+faststart",
                     self.output_path
                 ]
 
             self.progress.emit(50, "Procesando archivo...")
-            proc = subprocess.run(cmd, startupinfo=startupinfo, capture_output=True, text=True)
+            proc = subprocess.run(
+                cmd,
+                startupinfo=startupinfo,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
 
             if proc.returncode != 0:
-                self.error.emit(f"Error durante la compresión:\n{proc.stderr[-400:]}")
+                self.error.emit(f"Error durante la compresión:\n{(proc.stderr or '')[-400:]}")
                 return
 
             self.progress.emit(100, "¡Compresión completada!")
@@ -356,7 +411,7 @@ class VideoCompressorUI(QWidget):
         self.btn_compress.setStyleSheet(f"""
             QPushButton {{
                 background-color: {self._colors['accent']};
-                color: #FFFFFF;
+                color: {self._colors['accent_text']};
                 border: none;
                 border-radius: 10px;
                 font-size: 11pt;
@@ -395,7 +450,8 @@ class VideoCompressorUI(QWidget):
         urls = event.mimeData().urls()
         if urls:
             path = urls[0].toLocalFile()
-            self._set_file(path)
+            if os.path.isfile(path) and path.lower().endswith((".mp4", ".mkv", ".mov", ".avi", ".webm")):
+                self._set_file(path)
 
     def select_file(self):
         file, _ = QFileDialog.getOpenFileName(
@@ -422,6 +478,13 @@ class VideoCompressorUI(QWidget):
             self, "Guardar Video Comprimido", f"{base}_comprimido.mp4", "Video MP4 (*.mp4)"
         )
         if not output_path:
+            return
+        if os.path.normcase(os.path.abspath(output_path)) == os.path.normcase(os.path.abspath(self.file_path)):
+            QMessageBox.warning(
+                self,
+                "Archivo de salida inválido",
+                "El archivo de salida no puede sobrescribir el video original. Elige otro nombre o carpeta.",
+            )
             return
 
         mode = "target_size" if self.radio_target.isChecked() else "crf"
@@ -456,12 +519,18 @@ class VideoCompressorUI(QWidget):
         orig_mb = os.path.getsize(self.file_path) / (1024 * 1024)
         new_mb = os.path.getsize(output_path) / (1024 * 1024)
         saved = ((orig_mb - new_mb) / orig_mb) * 100 if orig_mb > 0 else 0
-        self.status_label.setText(f"Guardado: {new_mb:.2f} MB (Ahorro del {saved:.1f}%)")
+        if saved >= 0:
+            delta_status = f"Ahorro del {saved:.1f}%"
+            delta_detail = f"{saved:.1f}% menor"
+        else:
+            delta_status = f"{abs(saved):.1f}% más grande"
+            delta_detail = f"{abs(saved):.1f}% mayor que el original"
+        self.status_label.setText(f"Guardado: {new_mb:.2f} MB ({delta_status})")
         QMessageBox.information(
             self, "Compresión Exitosa",
             f"El video se comprimió correctamente:\n\n"
             f"• Original: {orig_mb:.2f} MB\n"
-            f"• Comprimido: {new_mb:.2f} MB ({saved:.1f}% menor)\n\n"
+            f"• Comprimido: {new_mb:.2f} MB ({delta_detail})\n\n"
             f"Ruta: {output_path}"
         )
 

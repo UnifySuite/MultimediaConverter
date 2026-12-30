@@ -1,10 +1,9 @@
 import os
-import sys
 import subprocess
 import tempfile
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QFileDialog, QProgressBar, QMessageBox, QFrame, QListWidget,
+    QFileDialog, QProgressBar, QMessageBox, QListWidget,
     QListWidgetItem
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
@@ -29,19 +28,30 @@ class MediaMergeThread(QThread):
         self.is_video = is_video
 
     def run(self):
+        temp_concat = None
         try:
             ffmpeg_path = _find_ffmpeg()
             if not ffmpeg_path:
                 self.error.emit("No se encontró FFmpeg en el sistema.")
                 return
 
+            norm_out = os.path.normcase(os.path.abspath(self.output_path))
+            if any(os.path.normcase(os.path.abspath(p)) == norm_out for p in self.file_list):
+                self.error.emit("El archivo de salida no puede coincidir con uno de los archivos de entrada.")
+                return
+
             self.progress.emit(20, "Preparando lista de archivos...")
 
-            # Crear archivo de texto temporal para el demuxer concat de FFmpeg
-            temp_concat = os.path.join(tempfile.gettempdir(), "concat_list.txt")
-            with open(temp_concat, "w", encoding="utf-8") as f:
+            # Crear archivo temporal único para el demuxer concat de FFmpeg
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                suffix=".txt",
+                prefix="unifysuite_concat_",
+                delete=False,
+                encoding="utf-8",
+            ) as f:
+                temp_concat = f.name
                 for path in self.file_list:
-                    # FFmpeg concat format requiere escapar comillas simples
                     clean_path = path.replace("'", "'\\''")
                     f.write(f"file '{clean_path}'\n")
 
@@ -61,7 +71,14 @@ class MediaMergeThread(QThread):
                 "-c", "copy",
                 self.output_path
             ]
-            proc = subprocess.run(cmd_fast, startupinfo=startupinfo, capture_output=True, text=True)
+            proc = subprocess.run(
+                cmd_fast,
+                startupinfo=startupinfo,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
 
             if proc.returncode != 0:
                 # Si los codecs o resoluciones difieren, recodificar de forma compatible
@@ -72,8 +89,10 @@ class MediaMergeThread(QThread):
                         "-f", "concat",
                         "-safe", "0",
                         "-i", temp_concat,
-                        "-c:v", "libx264", "-preset", "faster",
+                        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "faster",
                         "-c:a", "aac",
+                        "-movflags", "+faststart",
                         self.output_path
                     ]
                 else:
@@ -85,22 +104,29 @@ class MediaMergeThread(QThread):
                         "-c:a", "libmp3lame", "-b:a", "192k",
                         self.output_path
                     ]
-                proc2 = subprocess.run(cmd_reencode, startupinfo=startupinfo, capture_output=True, text=True)
+                proc2 = subprocess.run(
+                    cmd_reencode,
+                    startupinfo=startupinfo,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
                 if proc2.returncode != 0:
-                    self.error.emit(f"Error al fusionar archivos:\n{proc2.stderr[-300:]}")
+                    self.error.emit(f"Error al fusionar archivos:\n{(proc2.stderr or '')[-300:]}")
                     return
-
-            if os.path.exists(temp_concat):
-                try:
-                    os.remove(temp_concat)
-                except Exception:
-                    pass
 
             self.progress.emit(100, "¡Archivos fusionados con éxito!")
             self.finished_success.emit(self.output_path)
 
         except Exception as e:
             self.error.emit(str(e))
+        finally:
+            if temp_concat and os.path.exists(temp_concat):
+                try:
+                    os.remove(temp_concat)
+                except OSError:
+                    pass
 
 
 class MediaMergerUI(QWidget):
@@ -192,7 +218,7 @@ class MediaMergerUI(QWidget):
             }}
             QListWidget::item:selected {{
                 background-color: {self._colors['accent']};
-                color: #FFFFFF;
+                color: {self._colors['accent_text']};
             }}
         """)
         self.list_widget.dragEnterEvent = self.drag_enter_event
@@ -233,7 +259,7 @@ class MediaMergerUI(QWidget):
         self.btn_merge.setStyleSheet(f"""
             QPushButton {{
                 background-color: {self._colors['accent']};
-                color: #FFFFFF;
+                color: {self._colors['accent_text']};
                 border: none;
                 border-radius: 10px;
                 font-size: 11pt;
@@ -305,6 +331,14 @@ class MediaMergerUI(QWidget):
             self, "Guardar Archivo Fusionado", default_out, filter_str
         )
         if not output_path:
+            return
+        norm_out = os.path.normcase(os.path.abspath(output_path))
+        if any(os.path.normcase(os.path.abspath(p)) == norm_out for p in self.files):
+            QMessageBox.warning(
+                self,
+                "Archivo de salida inválido",
+                "El archivo fusionado no puede sobrescribir ninguno de los archivos de entrada.",
+            )
             return
 
         self.btn_merge.setEnabled(False)

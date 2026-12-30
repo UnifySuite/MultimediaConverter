@@ -1,7 +1,5 @@
 import sys
 import os
-import datetime
-import subprocess
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QLabel, QPushButton, QVBoxLayout, QFileDialog, QMessageBox, QComboBox, QHBoxLayout
 )
@@ -9,7 +7,12 @@ from PyQt6.QtGui import QPixmap
 from PyQt6.QtCore import Qt
 
 from apps.media_converter.converters.conversion import ImageFormats
-from apps.media_converter.ui.output_utils import prepare_output_directory
+from apps.media_converter.ui.output_utils import (
+    BatchConversionWorker,
+    open_output_folder,
+    prepare_output_directory,
+    unique_output_path,
+)
 from apps.media_converter.ui.ui_theme import (
     get_app_colors,
     get_button_style,
@@ -147,15 +150,12 @@ class ImageConverter(QWidget):
 
         self.from_combo.setStyleSheet(get_combo_style())
         self.to_combo.setStyleSheet(get_combo_style())
-        for i in range(combo_layout.count()):
-            widget = combo_layout.itemAt(i).widget()
-            if isinstance(widget, QLabel):
-                widget.setStyleSheet(f"color: {self._colors['text_muted']};")
 
         self.layout.addWidget(card)
         self.setLayout(self.layout)
         self.image_path = None
         self.batch_files = []
+        self.worker = None
 
     def open_batch_manager(self):
         if self.batch_files:
@@ -166,12 +166,8 @@ class ImageConverter(QWidget):
                 self.batch_files = dialog.get_files()
                 if len(self.batch_files) == 0:
                     self.remove_image()
-                elif len(self.batch_files) == 1:
-                    self.image_label.clear()
-                    self.image_label.setText(os.path.basename(self.batch_files[0]))
                 else:
-                    self.image_label.clear()
-                    self.image_label.setText(f"{len(self.batch_files)} imágenes seleccionadas")
+                    self._refresh_label_and_combos()
 
     def go_back(self):
         if hasattr(self, "parent_navigator") and self.parent_navigator:
@@ -246,7 +242,12 @@ class ImageConverter(QWidget):
             return
         valid_exts = {".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".ico", ".tiff", ".tif", ".gif"}
         self.image_path = None
-        for name in os.listdir(folder_path):
+        try:
+            entries = os.listdir(folder_path)
+        except OSError as exc:
+            QMessageBox.warning(self, "Error al leer carpeta", f"No se pudo acceder a la carpeta:\n{exc}")
+            return
+        for name in entries:
             file_path = os.path.join(folder_path, name)
             if os.path.isfile(file_path) and os.path.splitext(name)[1].lower() in valid_exts:
                 if file_path not in self.batch_files:
@@ -274,118 +275,96 @@ class ImageConverter(QWidget):
         return QFileDialog.getExistingDirectory(self, "Seleccionar carpeta de salida")
 
     def convert_image(self):
+        if not self.batch_files:
+            QMessageBox.warning(self, "Advertencia", "Por favor selecciona una imagen primero.")
+            return
+
         output_dir = self.choose_output_folder()
         if not output_dir:
             return
 
-        if self.batch_files:
-            output_dir = prepare_output_directory(
-                self,
-                output_dir,
-                batch_count=len(self.batch_files),
-                prefix="Conversion_Masiva_",
-            )
-            if not output_dir:
-                return
-                    
-            to_format = self.to_combo.currentText()
-            converted = 0
-            skipped = 0
-            failed = 0
-            total = len(self.batch_files)
-            was_cancelled = False
-            
-            from core.ui.advanced_progress import AdvancedProgressDialog
-            progress = AdvancedProgressDialog("Convirtiendo imágenes...", total, self)
-            progress.show()
-            QApplication.processEvents()
+        output_dir = prepare_output_directory(
+            self,
+            output_dir,
+            batch_count=len(self.batch_files),
+            prefix="Conversion_Masiva_",
+        )
+        if not output_dir:
+            return
 
-            try:
-                for idx, file_path in enumerate(self.batch_files, start=1):
-                    while progress.is_paused and not progress.is_cancelled:
-                        import time
-                        time.sleep(0.1)
-                        QApplication.processEvents()
-                        
-                    if progress.is_cancelled:
-                        was_cancelled = True
-                        break
-                        
-                    from_format = os.path.splitext(file_path)[1].lstrip(".").lower()
-                    if from_format == "jpeg":
-                        from_format = "jpg"
-                    elif from_format == "tif":
-                        from_format = "tiff"
-                    if from_format == to_format:
-                        skipped += 1
-                    else:
-                        nombre = os.path.splitext(os.path.basename(file_path))[0]
-                        ruta_destino = os.path.join(output_dir, f"{nombre}.{to_format}")
-                        result = ImageFormats.convertir(file_path, ruta_destino, to_format)
-                        if str(result).startswith("✅"):
-                            converted += 1
-                        else:
-                            failed += 1
-                    progress.setLabelText(f"Convirtiendo imágenes... ({idx}/{total})")
-                    progress.setValue(idx)
-                    QApplication.processEvents()
-            finally:
-                progress.close()
+        to_format = self.to_combo.currentText()
+        total = len(self.batch_files)
+
+        from core.ui.advanced_progress import AdvancedProgressDialog
+        progress = AdvancedProgressDialog("Convirtiendo imágenes...", total, self)
+
+        def _process_one(file_path, used_paths):
+            from_format = os.path.splitext(file_path)[1].lstrip(".").lower()
+            if from_format == "jpeg":
+                from_format = "jpg"
+            elif from_format == "tif":
+                from_format = "tiff"
+            if from_format == to_format:
+                return "skipped", None, None
+            nombre = os.path.splitext(os.path.basename(file_path))[0]
+            ruta_destino = unique_output_path(output_dir, nombre, to_format, used_paths)
+            result = ImageFormats.convertir(file_path, ruta_destino, to_format)
+            if str(result).startswith("✅"):
+                return "converted", ruta_destino, None
+            return "failed", None, str(result)
+
+        self.convert_button.setEnabled(False)
+        self.worker = BatchConversionWorker(
+            self.batch_files,
+            _process_one,
+            label_prefix="Convirtiendo imágenes...",
+            parent=self,
+        )
+        progress.pause_toggled.connect(self.worker.set_paused)
+        progress.cancel_requested.connect(self.worker.request_cancel)
+        self.worker.progress.connect(lambda idx, text: (progress.setLabelText(text), progress.setValue(idx)))
+
+        def _on_finished(summary: dict):
+            progress.finish_and_close()
+            self.convert_button.setEnabled(bool(self.batch_files))
+            converted = summary["converted"]
+            skipped = summary["skipped"]
+            failed = summary["failed"]
+            errors = summary["errors"]
+            generated_files = summary["generated_files"]
+            was_cancelled = summary["was_cancelled"]
 
             msg = f"Convertidos: {converted}\nFallidos: {failed}"
             if skipped > 0:
                 msg += f"\n\nSe omitieron {skipped} imágenes porque ya estaban en formato {to_format.upper()}."
+            if errors:
+                preview = "\n".join(errors[:5])
+                if len(errors) > 5:
+                    preview += f"\n... y {len(errors) - 5} error(es) más."
+                msg += f"\n\nDetalle de errores:\n{preview}"
 
             if was_cancelled:
                 QMessageBox.warning(
                     self,
                     "Conversión Cancelada",
-                    f"Proceso cancelado por el usuario.\nSe completaron {converted} archivos de {total} antes de cancelar."
+                    f"Proceso cancelado por el usuario.\nSe completaron {converted} archivos de {total} antes de cancelar.",
                 )
+            elif failed > 0 and converted == 0:
+                QMessageBox.critical(self, "Error en la conversión", msg)
             else:
-                QMessageBox.information(
-                    self,
-                    "Conversión masiva",
-                    msg,
-                )
-            try:
-                from core.ui.result_viewer import ResultViewerDialog
-                viewer = ResultViewerDialog(output_dir, self)
-                viewer.exec()
-            except Exception:
+                QMessageBox.information(self, "Conversión de imágenes", msg)
+
+            if converted > 0:
                 try:
-                    os.startfile(output_dir)
-                except AttributeError:
-                    import subprocess
-                    subprocess.Popen(["xdg-open", output_dir])
-            return
+                    from core.ui.result_viewer import ResultViewerDialog
+                    viewer = ResultViewerDialog(output_dir, self, files=generated_files)
+                    viewer.exec()
+                except Exception:
+                    open_output_folder(output_dir)
 
-        if not self.image_path:
-            QMessageBox.warning(self, "Advertencia", "Por favor selecciona una imagen primero.")
-            return
-        from_format = self.from_combo.currentText()
-        to_format = self.to_combo.currentText()
-        if from_format == to_format:
-            QMessageBox.warning(self, "Advertencia", "El formato de origen y destino no pueden ser iguales.")
-            return
-
-        nombre = os.path.splitext(os.path.basename(self.image_path))[0]
-        ruta_destino = os.path.join(output_dir, f"{nombre}.{to_format}")
-
-        from core.ui.advanced_progress import AdvancedProgressDialog
-        progress = AdvancedProgressDialog("Convirtiendo imagen...", 1, self)
+        self.worker.finished_batch.connect(_on_finished)
         progress.show()
-        QApplication.processEvents()
-        try:
-            resultado = ImageFormats.convertir(self.image_path, ruta_destino, to_format)
-        finally:
-            progress.close()
-
-        QMessageBox.information(self, "Conversión", resultado)
-        try:
-            os.startfile(output_dir)
-        except AttributeError:
-            subprocess.Popen(['xdg-open', output_dir])
+        self.worker.start()
 
 
 if __name__ == "__main__":

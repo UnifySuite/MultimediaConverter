@@ -1,10 +1,9 @@
 import os
-import sys
 import subprocess
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFileDialog, QProgressBar, QMessageBox, QFrame, QDoubleSpinBox,
-    QCheckBox, QSlider, QStackedLayout
+    QCheckBox, QSlider
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QUrl
 from PyQt6.QtGui import QDragEnterEvent, QDropEvent
@@ -46,6 +45,10 @@ class MediaCutThread(QThread):
                 self.error.emit("No se encontró FFmpeg.")
                 return
 
+            if os.path.normcase(os.path.abspath(self.input_path)) == os.path.normcase(os.path.abspath(self.output_path)):
+                self.error.emit("El archivo de salida no puede ser el mismo que el archivo de entrada.")
+                return
+
             self.progress.emit(20, "Preparando corte...")
             duration = max(self.end_sec - self.start_sec, 0.1)
 
@@ -73,7 +76,14 @@ class MediaCutThread(QThread):
                 ]
 
             self.progress.emit(60, "Recortando archivo multimedia...")
-            proc = subprocess.run(cmd, startupinfo=startupinfo, capture_output=True, text=True)
+            proc = subprocess.run(
+                cmd,
+                startupinfo=startupinfo,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
 
             if proc.returncode != 0:
                 cmd_fallback = [
@@ -83,9 +93,16 @@ class MediaCutThread(QThread):
                     "-i", self.input_path,
                     self.output_path
                 ]
-                proc2 = subprocess.run(cmd_fallback, startupinfo=startupinfo, capture_output=True, text=True)
+                proc2 = subprocess.run(
+                    cmd_fallback,
+                    startupinfo=startupinfo,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
                 if proc2.returncode != 0:
-                    self.error.emit(f"Error al cortar:\n{proc2.stderr[-300:]}")
+                    self.error.emit(f"Error al cortar:\n{(proc2.stderr or '')[-300:]}")
                     return
 
             self.progress.emit(100, "¡Corte completado!")
@@ -104,6 +121,8 @@ class MediaCutterUI(QWidget):
         self.file_path = None
         self.duration_seconds = 0.0
         self.is_video = False
+        self._previewing_cut = False
+        self._user_edited_end = False
 
         # Configuración de QtMediaPlayer
         self.player = QMediaPlayer()
@@ -217,7 +236,7 @@ class MediaCutterUI(QWidget):
         self.btn_play.setStyleSheet(f"""
             QPushButton {{
                 background-color: {self._colors['accent']};
-                color: #FFFFFF;
+                color: {self._colors['accent_text']};
                 border-radius: 6px;
                 font-weight: 700;
                 border: none;
@@ -242,7 +261,7 @@ class MediaCutterUI(QWidget):
             }}
             QPushButton:hover {{
                 background-color: {self._colors['accent']};
-                color: #FFFFFF;
+                color: {self._colors['accent_text']};
             }}
         """)
 
@@ -324,7 +343,7 @@ class MediaCutterUI(QWidget):
             }}
             QPushButton:hover {{
                 background: {self._colors['accent']};
-                color: #FFFFFF;
+                color: {self._colors['accent_text']};
             }}
         """)
         btn_set_start.clicked.connect(self._set_start_from_current)
@@ -360,7 +379,7 @@ class MediaCutterUI(QWidget):
             }}
             QPushButton:hover {{
                 background: {self._colors['accent']};
-                color: #FFFFFF;
+                color: {self._colors['accent_text']};
             }}
         """)
         btn_set_end.clicked.connect(self._set_end_from_current)
@@ -413,7 +432,7 @@ class MediaCutterUI(QWidget):
         self.btn_cut.setStyleSheet(f"""
             QPushButton {{
                 background-color: {self._colors['accent']};
-                color: #FFFFFF;
+                color: {self._colors['accent_text']};
                 border: none;
                 border-radius: 10px;
                 font-size: 11pt;
@@ -450,13 +469,16 @@ class MediaCutterUI(QWidget):
     def _toggle_playback(self):
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
+            self._previewing_cut = False
             self.btn_play.setText("▶ Reproducir")
         else:
+            self._previewing_cut = False
             self.player.play()
             self.btn_play.setText("⏸ Pausar")
 
     def _preview_cut(self):
         """Reproduce exactamente desde el punto de inicio fijado."""
+        self._previewing_cut = True
         start_ms = int(self.spin_start.value() * 1000)
         self.player.setPosition(start_ms)
         self.player.play()
@@ -468,9 +490,12 @@ class MediaCutterUI(QWidget):
 
     def _set_end_from_current(self):
         cur_sec = self.player.position() / 1000.0
+        self._user_edited_end = True
         self.spin_end.setValue(cur_sec)
 
     def _update_cut_labels(self):
+        if self.spin_end.hasFocus():
+            self._user_edited_end = True
         s_val = self.spin_start.value()
         e_val = self.spin_end.value()
         self.lbl_start_min.setText(f"({format_time_minutes(s_val)} min)")
@@ -488,9 +513,14 @@ class MediaCutterUI(QWidget):
             self.time_slider.setValue(val)
             self.time_slider.blockSignals(False)
 
-        # Si estamos en previsualización de corte y alcanzamos el final
-        if pos_sec >= self.spin_end.value() and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+        # Solo pausar al llegar al punto final durante "Vista previa del corte"
+        if (
+            self._previewing_cut
+            and pos_sec >= self.spin_end.value()
+            and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        ):
             self.player.pause()
+            self._previewing_cut = False
             self.btn_play.setText("▶ Reproducir")
 
     def _on_player_duration_changed(self, duration_ms):
@@ -498,7 +528,7 @@ class MediaCutterUI(QWidget):
             self.duration_seconds = duration_ms / 1000.0
             self.spin_start.setRange(0.0, self.duration_seconds)
             self.spin_end.setRange(0.1, self.duration_seconds)
-            if self.spin_end.value() > self.duration_seconds or self.spin_end.value() == 30.0:
+            if not self._user_edited_end or self.spin_end.value() > self.duration_seconds:
                 self.spin_end.setValue(self.duration_seconds)
             self._update_cut_labels()
 
@@ -515,7 +545,9 @@ class MediaCutterUI(QWidget):
         urls = event.mimeData().urls()
         if urls:
             path = urls[0].toLocalFile()
-            self._set_file(path)
+            valid_exts = (".mp4", ".mkv", ".mov", ".avi", ".webm", ".mp3", ".wav", ".flac", ".aac", ".ogg", ".m4a")
+            if os.path.isfile(path) and path.lower().endswith(valid_exts):
+                self._set_file(path)
 
     def select_file(self):
         file, _ = QFileDialog.getOpenFileName(
@@ -526,6 +558,8 @@ class MediaCutterUI(QWidget):
 
     def _set_file(self, file_path):
         self.file_path = file_path
+        self._previewing_cut = False
+        self._user_edited_end = False
         name = os.path.basename(file_path)
         ext = os.path.splitext(file_path)[1].lower()
         self.is_video = ext in [".mp4", ".mkv", ".mov", ".avi", ".webm"]
@@ -578,6 +612,13 @@ class MediaCutterUI(QWidget):
             self, "Guardar Archivo Recortado", f"{base}_recorte{ext}", f"Archivo (*{ext})"
         )
         if not output_path:
+            return
+        if os.path.normcase(os.path.abspath(output_path)) == os.path.normcase(os.path.abspath(self.file_path)):
+            QMessageBox.warning(
+                self,
+                "Archivo de salida inválido",
+                "El archivo de salida no puede sobrescribir el archivo original. Elige otro nombre o carpeta.",
+            )
             return
 
         self.btn_cut.setEnabled(False)

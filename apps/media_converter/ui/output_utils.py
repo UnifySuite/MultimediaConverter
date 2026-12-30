@@ -1,7 +1,129 @@
 import datetime
 import os
+import subprocess
 import tempfile
+import time
+from typing import Callable
+from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtWidgets import QFileDialog, QMessageBox
+
+
+def open_output_folder(path: str) -> None:
+    """Abre una carpeta en el explorador del sistema de forma segura."""
+    if not path or not os.path.isdir(path):
+        return
+    try:
+        os.startfile(path)
+    except AttributeError:
+        try:
+            subprocess.Popen(["xdg-open", path])
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+
+def unique_output_path(
+    output_dir: str,
+    stem: str,
+    ext: str,
+    used_paths: set[str] | None = None,
+) -> str:
+    """Devuelve una ruta de salida sin colisiones dentro de `output_dir` y `used_paths`."""
+    clean_ext = ext if ext.startswith(".") else f".{ext}" if ext else ""
+    counter = 1
+    while True:
+        filename = f"{stem}{clean_ext}" if counter == 1 else f"{stem} ({counter}){clean_ext}"
+        candidate = os.path.normpath(os.path.join(output_dir, filename))
+        norm_key = os.path.normcase(os.path.abspath(candidate))
+        in_used = used_paths is not None and norm_key in used_paths
+        if not in_used and not os.path.exists(candidate):
+            if used_paths is not None:
+                used_paths.add(norm_key)
+            return candidate
+        counter += 1
+
+
+class BatchConversionWorker(QThread):
+    """Hilo genérico para procesar lotes de archivos sin bloquear la interfaz."""
+
+    progress = pyqtSignal(int, str)
+    finished_batch = pyqtSignal(dict)
+
+    def __init__(
+        self,
+        items: list,
+        process_item: Callable[[object, set[str]], tuple[str, str | None, str | None]],
+        label_prefix: str = "Procesando...",
+        parent=None,
+    ):
+        """
+        `process_item(item, used_paths)` debe devolver `(status, output_path, error_msg)` donde:
+        - `status` es `"converted"`, `"skipped"` o `"failed"`
+        - `output_path` es la ruta generada (o `None`)
+        - `error_msg` es el mensaje de error si falló (o `None`)
+        """
+        super().__init__(parent)
+        self.items = list(items)
+        self.process_item = process_item
+        self.label_prefix = label_prefix
+        self._paused = False
+        self._cancelled = False
+
+    def set_paused(self, paused: bool) -> None:
+        self._paused = bool(paused)
+
+    def request_cancel(self) -> None:
+        self._cancelled = True
+        self._paused = False
+
+    def run(self) -> None:
+        converted = 0
+        skipped = 0
+        failed = 0
+        errors: list[str] = []
+        generated_files: list[str] = []
+        used_paths: set[str] = set()
+        was_cancelled = False
+        total = len(self.items)
+
+        for idx, item in enumerate(self.items, start=1):
+            while self._paused and not self._cancelled:
+                time.sleep(0.05)
+
+            if self._cancelled:
+                was_cancelled = True
+                break
+
+            try:
+                status, out_path, err_msg = self.process_item(item, used_paths)
+            except Exception as exc:
+                status, out_path, err_msg = "failed", None, f"{os.path.basename(str(item))}: {exc}"
+
+            if status == "converted":
+                converted += 1
+                if out_path:
+                    generated_files.append(out_path)
+            elif status == "skipped":
+                skipped += 1
+            else:
+                failed += 1
+                if err_msg:
+                    errors.append(err_msg)
+
+            self.progress.emit(idx, f"{self.label_prefix} ({idx}/{total})")
+
+        self.finished_batch.emit(
+            {
+                "converted": converted,
+                "skipped": skipped,
+                "failed": failed,
+                "errors": errors,
+                "generated_files": generated_files,
+                "was_cancelled": was_cancelled,
+                "total": total,
+            }
+        )
 
 
 def normalize_output_dir(path: str) -> str:

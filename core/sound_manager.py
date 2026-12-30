@@ -43,7 +43,9 @@ class SoundManager:
             try:
                 with open(SOUND_CONFIG_FILE, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                    return data.get("sound_enabled", True)
+                    val = data.get("sound_enabled", True)
+                    if isinstance(val, bool):
+                        return val
             except Exception:
                 pass
         return True

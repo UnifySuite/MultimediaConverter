@@ -13,8 +13,6 @@ hidden_imports = [
     'PyQt6.QtMultimedia',
     'PyQt6.QtMultimediaWidgets',
     'PIL',
-    'cv2',
-    'numpy',
     'imageio_ffmpeg',
 ]
 hidden_imports += collect_submodules('apps.media_converter')

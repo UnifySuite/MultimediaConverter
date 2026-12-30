@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 from typing import Any, Dict, Optional, Tuple
@@ -36,7 +37,7 @@ from PyQt6.QtWidgets import (
 APP_NAME = 'Convertidor Multimedia'
 APP_ID = 'media'
 GITHUB_REPO = 'UnifySuite/MultimediaConverter'
-DEFAULT_VERSION = '1.3.8'
+DEFAULT_VERSION = '1.4.0'
 FALLBACK_SETUP_ASSET = 'MultimediaConverter-Setup.exe'
 FALLBACK_ZIP_ASSET = 'MultimediaConverter.zip'
 EXCLUDED_ASSETS = ()
@@ -53,10 +54,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _build_ssl_context() -> ssl.SSLContext:
-    try:
-        return ssl.create_default_context()
-    except Exception:
-        return ssl._create_unverified_context()
+    return ssl.create_default_context()
 
 
 def _request_headers() -> Dict[str, str]:
@@ -111,7 +109,7 @@ def get_current_version() -> str:
         vf = os.path.join(base, "version.json")
         if os.path.isfile(vf):
             try:
-                with open(vf, "r", encoding="utf-8") as fh:
+                with open(vf, "r", encoding="utf-8-sig") as fh:
                     data = json.load(fh)
                 v = str(data.get("version", "")).strip().lstrip("vV")
                 if v:
@@ -124,7 +122,7 @@ def get_current_version() -> str:
             home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
             iv_file = os.path.join(home, ".unifysuite", "installed_versions.json")
             if os.path.isfile(iv_file):
-                with open(iv_file, "r", encoding="utf-8") as fh:
+                with open(iv_file, "r", encoding="utf-8-sig") as fh:
                     versions = json.load(fh)
                 v = str(versions.get(APP_ID, "")).strip().lstrip("vV")
                 if v:
@@ -139,28 +137,43 @@ def parse_version_tuple(version_str: str) -> Tuple[int, ...]:
     """Convierte 'v2.4.1-beta' o '1.2' en una tupla numérica comparable."""
     cleaned = str(version_str or "").strip().lstrip("vV")
     numeric_head = cleaned.split("-", 1)[0]
-    nums = re.findall(r"\d+", numeric_head)
-    if not nums:
+    if not re.fullmatch(r"\d+(?:\.\d+)+", numeric_head):
         return ()
-    return tuple(int(n) for n in nums)
+    return tuple(int(n) for n in numeric_head.split("."))
+
+
+def _split_prerelease(version_str: str) -> str:
+    cleaned = str(version_str or "").strip().lstrip("vV")
+    if "-" in cleaned:
+        return cleaned.split("-", 1)[1].strip().lower()
+    return ""
 
 
 def is_newer_version(current: str, latest: str) -> bool:
     cur_t = parse_version_tuple(current)
     lat_t = parse_version_tuple(latest)
     if not cur_t or not lat_t:
-        return bool(latest and current != latest)
+        return False
     max_len = max(len(cur_t), len(lat_t))
     cur_pad = cur_t + (0,) * (max_len - len(cur_t))
     lat_pad = lat_t + (0,) * (max_len - len(lat_t))
-    return lat_pad > cur_pad
+    if lat_pad != cur_pad:
+        return lat_pad > cur_pad
+    # Misma versión base: una release estable (sin prerelease) es mayor que una prerelease
+    cur_pre = _split_prerelease(current)
+    lat_pre = _split_prerelease(latest)
+    if cur_pre and not lat_pre:
+        return True
+    if not cur_pre and lat_pre:
+        return False
+    return lat_pre > cur_pre
 
 
 def extract_version_from_tag(tag: str) -> str:
-    m = re.search(r"v?(\d+(?:\.\d+)+)", str(tag or ""), re.IGNORECASE)
+    m = re.search(r"v?(\d+(?:\.\d+)+(?:-[0-9A-Za-z.-]+)?)", str(tag or ""), re.IGNORECASE)
     if m:
         return m.group(1)
-    return str(tag or "").strip().lstrip("vV")
+    return ""
 
 
 def _check_latest_tag_via_redirect(timeout: float = 5.0) -> str:
@@ -388,9 +401,12 @@ def _launch_portable_zip_updater(zip_path: str, target_version: str) -> None:
     installed_json = os.path.join(home, ".unifysuite", "installed_versions.json")
 
     script_path = os.path.join(
-        tempfile.gettempdir(), f"mh_update_{APP_ID}_{pid}.ps1"
+        tempfile.gettempdir(), f"unifysuite_update_{APP_ID}_{pid}.ps1"
     )
-    ps_script = f"""$ErrorActionPreference = 'SilentlyContinue'
+    safe_ver = str(target_version).replace("'", "''")
+    safe_app_id = str(APP_ID).replace("'", "''")
+    ps_script = f"""$ErrorActionPreference = 'Stop'
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
 $pidToWait = {pid}
 for ($i = 0; $i -lt 60; $i++) {{
     if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
@@ -401,16 +417,21 @@ $appDir = '{app_dir.replace("'", "''")}'
 $exePath = '{exe_path.replace("'", "''")}'
 $verFile = Join-Path $appDir 'version.json'
 $hubFile = '{installed_json.replace("'", "''")}'
-Expand-Archive -Path $zipPath -DestinationPath $appDir -Force
-@{{ version = '{target_version}' }} | ConvertTo-Json | Set-Content -Path $verFile -Encoding utf8
-if (Test-Path $hubFile) {{
-    try {{
-        $obj = Get-Content $hubFile -Raw | ConvertFrom-Json
-        $obj | Add-Member -NotePropertyName '{APP_ID}' -NotePropertyValue '{target_version}' -Force
-        $obj | ConvertTo-Json | Set-Content -Path $hubFile -Encoding utf8
-    }} catch {{}}
+try {{
+    Expand-Archive -Path $zipPath -DestinationPath $appDir -Force
+    $verJson = @{{ version = '{safe_ver}' }} | ConvertTo-Json
+    [System.IO.File]::WriteAllText($verFile, $verJson, $utf8NoBom)
+    if (Test-Path $hubFile) {{
+        try {{
+            $obj = [System.IO.File]::ReadAllText($hubFile) | ConvertFrom-Json
+            $obj | Add-Member -NotePropertyName '{safe_app_id}' -NotePropertyValue '{safe_ver}' -Force
+            [System.IO.File]::WriteAllText($hubFile, ($obj | ConvertTo-Json), $utf8NoBom)
+        }} catch {{}}
+    }}
+    Remove-Item -Path $zipPath -Force -ErrorAction SilentlyContinue
+}} catch {{
+    # Mantener el zip para reintento manual si falla la extracción
 }}
-Remove-Item -Path $zipPath -Force -ErrorAction SilentlyContinue
 if (Test-Path $exePath) {{
     Start-Process -FilePath $exePath -WorkingDirectory $appDir
 }}
@@ -599,8 +620,10 @@ class UpdateDialog(QDialog):
         self.progress_bar.setRange(0, 100 if self.size_mb > 0 else 0)
         self.info_label.setText("Descargando actualización...")
 
-        ext = ".zip" if self.download_url.lower().endswith(".zip") else ".exe"
-        safe_name = self.asset_name or f"{APP_ID}_Update_{self.version}{ext}"
+        url_path = urllib.parse.urlparse(self.download_url).path.lower()
+        ext = ".zip" if url_path.endswith(".zip") else ".exe"
+        raw_name = os.path.basename(self.asset_name or "")
+        safe_name = raw_name if raw_name and raw_name not in (".", "..") else f"{APP_ID}_Update_{self.version}{ext}"
         save_path = os.path.join(tempfile.gettempdir(), safe_name)
 
         self.download_thread = DownloadThread(self.download_url, save_path, self)
@@ -715,6 +738,12 @@ def schedule_update_check(parent=None, delay_ms: int = 1500, force: bool = False
                 pass
 
         def _on_ready(info: dict):
+            if parent is not None:
+                try:
+                    if not parent.isVisible():
+                        return
+                except RuntimeError:
+                    return
             dialog = UpdateDialog(
                 version=info["version"],
                 description=info["notes"],

@@ -1,5 +1,4 @@
 import os
-import sys
 import subprocess
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -36,6 +35,10 @@ class AudioBoostThread(QThread):
                 self.error.emit("No se encontró FFmpeg en el sistema.")
                 return
 
+            if os.path.normcase(os.path.abspath(self.input_path)) == os.path.normcase(os.path.abspath(self.output_path)):
+                self.error.emit("El archivo de salida no puede ser el mismo que el archivo de entrada.")
+                return
+
             self.progress.emit(25, "Analizando niveles de audio...")
 
             startupinfo = None
@@ -43,19 +46,21 @@ class AudioBoostThread(QThread):
                 startupinfo = subprocess.STARTUPINFO()
                 startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
 
-            # Filtros de audio
+            # Filtros de audio: aplicar ganancia antes de loudnorm (o limitar picos) para evitar clipping
             filters = []
-            if self.normalize:
-                # EBU R128 loudnorm para nivelado profesional
-                filters.append("loudnorm=I=-16:TP=-1.5:LRA=11")
             if self.volume_multiplier != 1.0:
                 filters.append(f"volume={self.volume_multiplier:.2f}")
+            if self.normalize:
+                # EBU R128 loudnorm para nivelado profesional con límite real de pico (-1.5 dBTP)
+                filters.append("loudnorm=I=-16:TP=-1.5:LRA=11")
+            elif self.volume_multiplier > 1.0:
+                filters.append("alimiter=limit=0.95")
 
             filter_str = ",".join(filters) if filters else "volume=1.0"
 
             # Detectar si el contenedor de entrada es video o solo audio
             _, ext = os.path.splitext(self.input_path)
-            is_video = ext.lower() in [".mp4", ".mkv", ".mov", ".avi", ".webm"]
+            is_video = ext.lower() in [".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".wmv", ".m4v", ".3gp", ".mpeg"]
 
             if is_video:
                 cmd = [
@@ -69,15 +74,23 @@ class AudioBoostThread(QThread):
                 cmd = [
                     ffmpeg_path, "-y",
                     "-i", self.input_path,
+                    "-vn",
                     "-af", filter_str,
                     self.output_path
                 ]
 
             self.progress.emit(60, "Procesando y amplificando audio...")
-            proc = subprocess.run(cmd, startupinfo=startupinfo, capture_output=True, text=True)
+            proc = subprocess.run(
+                cmd,
+                startupinfo=startupinfo,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
 
             if proc.returncode != 0:
-                self.error.emit(f"Error procesando audio:\n{proc.stderr[-300:]}")
+                self.error.emit(f"Error procesando audio:\n{(proc.stderr or '')[-300:]}")
                 return
 
             self.progress.emit(100, "¡Audio amplificado y guardado!")
@@ -174,7 +187,7 @@ class AudioBoosterUI(QWidget):
         self.btn_play_preview.setStyleSheet(f"""
             QPushButton {{
                 background-color: {self._colors['accent']};
-                color: #FFFFFF;
+                color: {self._colors['accent_text']};
                 border-radius: 7px;
                 font-weight: 700;
                 font-size: 10pt;
@@ -295,7 +308,7 @@ class AudioBoosterUI(QWidget):
         self.btn_boost.setStyleSheet(f"""
             QPushButton {{
                 background-color: {self._colors['accent']};
-                color: #FFFFFF;
+                color: {self._colors['accent_text']};
                 border: none;
                 border-radius: 10px;
                 font-size: 11pt;
@@ -326,11 +339,9 @@ class AudioBoosterUI(QWidget):
             self.btn_play_preview.setText("⏸ Pausar")
 
     def _apply_live_volume(self):
-        """Aplica el multiplicador en tiempo real al AudioOutput de Qt."""
+        """Mapea el rango 50%–400% a 0.125–1.0 para que todo el deslizador tenga respuesta audible en vivo."""
         mult = self.slider.value() / 100.0
-        # QAudioOutput escala de 0.0 a 1.0 (o superior si el backend lo soporta)
-        # Para dar efecto audible en tiempo real:
-        clamped_vol = min(max(mult * 0.7, 0.05), 1.0)
+        clamped_vol = min(max(mult / 4.0, 0.05), 1.0)
         self.audio_output.setVolume(clamped_vol)
 
     def _on_slider_changed(self, val):
@@ -383,6 +394,13 @@ class AudioBoosterUI(QWidget):
             self, "Guardar Archivo con Volumen Amplificado", f"{base}_amplificado{ext}", f"Archivo (*{ext})"
         )
         if not output_path:
+            return
+        if os.path.normcase(os.path.abspath(output_path)) == os.path.normcase(os.path.abspath(self.file_path)):
+            QMessageBox.warning(
+                self,
+                "Archivo de salida inválido",
+                "El archivo de salida no puede sobrescribir el archivo original. Elige otro nombre o carpeta.",
+            )
             return
 
         self.btn_boost.setEnabled(False)

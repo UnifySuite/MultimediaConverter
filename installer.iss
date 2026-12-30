@@ -1,6 +1,6 @@
 ﻿; Script de Inno Setup para Multimedia Converter (UnifySuite)
 #define MyAppName "Multimedia Converter"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.4.0"
 #define MyAppPublisher "UnifySuite (Alan Dave)"
 #define MyAppURL "https://github.com/UnifySuite/MultimediaConverter"
 #define MyAppExeName "MultimediaConverter.exe"

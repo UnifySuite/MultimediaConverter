@@ -20,7 +20,7 @@ from apps.media_converter.ui.ui_theme import (
     get_app_colors,
     apply_window_theme,
 )
-from apps.media_converter.i18n import t, get_current_language
+from apps.media_converter.i18n import t
 from core.sound_manager import SoundManager
 
 
@@ -141,7 +141,7 @@ class LauncherWindow(QWidget):
                 }}
                 QPushButton:checked {{
                     background-color: {self._colors['accent']};
-                    color: #FFFFFF;
+                    color: {self._colors['accent_text']};
                     font-weight: 700;
                 }}
             """)
@@ -193,6 +193,13 @@ class LauncherWindow(QWidget):
     def switch_view(self, tool_id: str, ToolClass):
         """Cambia suavemente a la herramienta seleccionada en el sidebar."""
         SoundManager.instance().play("click")
+        # Pausar reproductores activos de la vista anterior para evitar audio en segundo plano
+        current = self.stacked_widget.currentWidget()
+        if current is not None and hasattr(current, "player"):
+            try:
+                current.player.pause()
+            except Exception:
+                pass
         if tool_id not in self.loaded_pages:
             try:
                 tool_widget = ToolClass()
@@ -209,6 +216,30 @@ class LauncherWindow(QWidget):
                 return
 
         self.stacked_widget.setCurrentWidget(self.loaded_pages[tool_id])
+
+    def go_home(self):
+        """Vuelve a la primera herramienta del sidebar."""
+        if "video" in self.nav_buttons:
+            self.nav_buttons["video"].click()
+
+    def closeEvent(self, event):
+        """Detiene reproductores multimedia y espera hilos activos antes de cerrar."""
+        for page in self.loaded_pages.values():
+            if hasattr(page, "player"):
+                try:
+                    page.player.stop()
+                except Exception:
+                    pass
+            worker = getattr(page, "worker", None)
+            if worker is not None:
+                try:
+                    if hasattr(worker, "request_cancel"):
+                        worker.request_cancel()
+                    if worker.isRunning():
+                        worker.wait(2000)
+                except Exception:
+                    pass
+        super().closeEvent(event)
 
 
 if __name__ == "__main__":

@@ -12,9 +12,12 @@ dist/
 build/
 .eggs/
 
-# PyInstaller
+# PyInstaller & Release artifacts
 dist/
 build/
+Output/
+MultimediaConverter.zip
+*.log
 
 # IDE
 .vscode/

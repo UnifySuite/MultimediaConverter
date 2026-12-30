@@ -28,6 +28,7 @@ _APP_COLORS_LIGHT = {
     "accent":       "#E7BFA7",
     "accent_hover": "#DFAE90",
     "accent_soft":  "#F8EEE8",
+    "accent_text":  "#3B261E",
     "drop_bg":      "#FCF6F1",
 }
 
@@ -40,6 +41,7 @@ _APP_COLORS_DARK = {
     "accent":       "#6C63FF",
     "accent_hover": "#7C73FF",
     "accent_soft":  "#252535",
+    "accent_text":  "#FFFFFF",
     "drop_bg":      "#1A1A2A",
 }
 
@@ -150,7 +152,7 @@ def _build_app_styles(c: dict) -> dict:
     """
 
     button = (
-        f"QPushButton{{background:{c['accent']};color:{c['text_main']};"
+        f"QPushButton{{background:{c['accent']};color:{c['accent_text']};"
         f"padding:10px 12px;border-radius:{RADIUS_MD}px;border:1px solid {c['border']};font-weight:600;}}"
         f"QPushButton:hover{{background:{c['accent_hover']};}}"
         f"QPushButton:pressed{{background:{c['accent']};}}"
@@ -160,7 +162,7 @@ def _build_app_styles(c: dict) -> dict:
     soft_button = (
         f"QPushButton{{background:{c['accent_soft']};color:{c['text_main']};"
         f"padding:8px 10px;border-radius:{RADIUS_MD}px;border:1px solid {c['border']};font-weight:600;}}"
-        f"QPushButton:hover{{background:{c['accent_soft']};}}"
+        f"QPushButton:hover{{background:{c['border']};}}"
         f"QPushButton:pressed{{background:{c['card']};}}"
     )
 
@@ -195,9 +197,9 @@ def _build_app_styles(c: dict) -> dict:
         f"QComboBox::drop-down{{border:none;padding-right:6px;}}"
         f"QComboBox QAbstractItemView{{background:{c['card']};border:1px solid {c['border']};"
         f"color:{c['text_main']};outline:none;padding:4px;"
-        f"selection-background-color:{c['accent']};selection-color:#FFFFFF;}}"
+        f"selection-background-color:{c['accent']};selection-color:{c['accent_text']};}}"
         f"QComboBox QAbstractItemView::item{{min-height:28px;color:{c['text_main']};padding:4px 8px;}}"
-        f"QComboBox QAbstractItemView::item:selected{{background-color:{c['accent']};color:#FFFFFF;}}"
+        f"QComboBox QAbstractItemView::item:selected{{background-color:{c['accent']};color:{c['accent_text']};}}"
     )
 
     drop_label = (

@@ -1,16 +1,19 @@
 import sys
 import os
-import datetime
-import subprocess
 from PyQt6.QtWidgets import (
-    QApplication, QWidget, QLabel, QPushButton, QVBoxLayout, QFileDialog, QMessageBox, 
+    QApplication, QWidget, QLabel, QPushButton, QVBoxLayout, QFileDialog, QMessageBox,
     QHBoxLayout, QRadioButton, QButtonGroup, QSpinBox, QCheckBox
 )
 from PyQt6.QtGui import QPixmap, QImageReader
 from PyQt6.QtCore import Qt
 
 from apps.media_converter.converters.conversion import ImageRescalerLogic
-from apps.media_converter.ui.output_utils import prepare_output_directory
+from apps.media_converter.ui.output_utils import (
+    BatchConversionWorker,
+    open_output_folder,
+    prepare_output_directory,
+    unique_output_path,
+)
 from apps.media_converter.ui.ui_theme import (
     get_app_colors,
     get_button_style,
@@ -80,6 +83,7 @@ class ImageRescaler(QWidget):
         self.original_height = 0
         self.image_path = None
         self.batch_files = []
+        self.worker = None
         
         self.init_ui()
 
@@ -218,12 +222,8 @@ class ImageRescaler(QWidget):
                 self.batch_files = dialog.get_files()
                 if len(self.batch_files) == 0:
                     self.remove_image()
-                elif len(self.batch_files) == 1:
-                    self.image_label.clear()
-                    self.image_label.setText(os.path.basename(self.batch_files[0]))
                 else:
-                    self.image_label.clear()
-                    self.image_label.setText(f"{len(self.batch_files)} imágenes seleccionadas")
+                    self._refresh_label()
 
     def toggle_mode(self):
         is_pixels = self.radio_pixels.isChecked()
@@ -231,17 +231,17 @@ class ImageRescaler(QWidget):
         self.percentage_widget.setVisible(not is_pixels)
 
     def on_width_changed(self, value):
-        if self.check_aspect.isChecked() and self.original_width > 0 and self.spin_width.hasFocus():
+        if self.check_aspect.isChecked() and self.original_width > 0:
             aspect_ratio = self.original_height / self.original_width
-            new_height = int(value * aspect_ratio)
+            new_height = int(round(value * aspect_ratio))
             self.spin_height.blockSignals(True)
             self.spin_height.setValue(max(1, new_height))
             self.spin_height.blockSignals(False)
 
     def on_height_changed(self, value):
-        if self.check_aspect.isChecked() and self.original_height > 0 and self.spin_height.hasFocus():
+        if self.check_aspect.isChecked() and self.original_height > 0:
             aspect_ratio = self.original_width / self.original_height
-            new_width = int(value * aspect_ratio)
+            new_width = int(round(value * aspect_ratio))
             self.spin_width.blockSignals(True)
             self.spin_width.setValue(max(1, new_width))
             self.spin_width.blockSignals(False)
@@ -254,6 +254,7 @@ class ImageRescaler(QWidget):
 
     def update_original_dimensions(self, file_path):
         reader = QImageReader(file_path)
+        reader.setAutoTransform(True)
         size = reader.size()
         if size.isValid():
             self.original_width = size.width()
@@ -309,7 +310,12 @@ class ImageRescaler(QWidget):
             return
         valid_exts = {".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".tiff", ".tif", ".gif", ".ico"}
         self.image_path = None
-        for name in os.listdir(folder_path):
+        try:
+            entries = os.listdir(folder_path)
+        except OSError as exc:
+            QMessageBox.warning(self, "Error al leer carpeta", f"No se pudo acceder a la carpeta:\n{exc}")
+            return
+        for name in entries:
             file_path = os.path.join(folder_path, name)
             if os.path.isfile(file_path) and os.path.splitext(name)[1].lower() in valid_exts:
                 if file_path not in self.batch_files:
@@ -333,6 +339,10 @@ class ImageRescaler(QWidget):
         return QFileDialog.getExistingDirectory(self, "Seleccionar carpeta de salida")
 
     def convert_image(self):
+        if not self.batch_files:
+            QMessageBox.warning(self, "Advertencia", "Por favor selecciona una imagen primero.")
+            return
+
         output_dir = self.choose_output_folder()
         if not output_dir:
             return
@@ -344,128 +354,87 @@ class ImageRescaler(QWidget):
         mantener_aspecto = self.check_aspect.isChecked()
         no_agrandar = self.check_no_enlarge.isChecked()
 
-        if self.batch_files:
-            output_dir = prepare_output_directory(
-                self,
-                output_dir,
-                batch_count=len(self.batch_files),
-                prefix="Reescalado_Masivo_",
-            )
-            if not output_dir:
-                return
-                    
-            converted = 0
-            failed = 0
-            total = len(self.batch_files)
-            was_cancelled = False
-            
-            from core.ui.advanced_progress import AdvancedProgressDialog
-            progress = AdvancedProgressDialog("Reescalando imágenes...", total, self)
-            progress.show()
-            QApplication.processEvents()
-
-            try:
-                for idx, file_path in enumerate(self.batch_files, start=1):
-                    while progress.is_paused and not progress.is_cancelled:
-                        import time
-                        time.sleep(0.1)
-                        QApplication.processEvents()
-                        
-                    if progress.is_cancelled:
-                        was_cancelled = True
-                        break
-                        
-                    nombre = os.path.basename(file_path)
-                    base, ext = os.path.splitext(nombre)
-                    nombre_copia = f"{base}_reescalado{ext}"
-                    ruta_destino = os.path.join(output_dir, nombre_copia)
-                    
-                    resultado = ImageRescalerLogic.reescalar_imagen(
-                        ruta_origen=file_path,
-                        ruta_destino=ruta_destino,
-                        modo=modo,
-                        ancho_target=ancho,
-                        alto_target=alto,
-                        porcentaje=porcentaje,
-                        mantener_aspecto=mantener_aspecto,
-                        no_agrandar=no_agrandar
-                    )
-                    
-                    if str(resultado).startswith("✅"):
-                        converted += 1
-                    else:
-                        failed += 1
-                        
-                    progress.setLabelText(f"Reescalando imágenes... ({idx}/{total})")
-                    progress.setValue(idx)
-                    QApplication.processEvents()
-            finally:
-                progress.close()
-
-            if was_cancelled:
-                QMessageBox.warning(
-                    self,
-                    "Conversión Cancelada",
-                    f"Proceso cancelado por el usuario.\nSe completaron {converted} archivos de {total} antes de cancelar."
-                )
-            else:
-                QMessageBox.information(
-                    self,
-                    "Reescalado masivo",
-                    f"Reescalados: {converted}\nFallidos: {failed}",
-                )
-            try:
-                from core.ui.result_viewer import ResultViewerDialog
-                viewer = ResultViewerDialog(output_dir, self)
-                viewer.exec()
-            except Exception:
-                try:
-                    os.startfile(output_dir)
-                except AttributeError:
-                    import subprocess
-                    subprocess.Popen(["xdg-open", output_dir])
-            return
-
-        if not self.image_path:
-            QMessageBox.warning(self, "Advertencia", "Por favor selecciona una imagen primero.")
-            return
-
-        base, ext = os.path.splitext(self.image_path)
-        default_name = f"{base}_reescalado{ext}"
-        filtro = f"Imagen (*{ext})" if ext else "Todas las imágenes (*.*)"
-        ruta_destino, _ = QFileDialog.getSaveFileName(
-            self, "Guardar Copia Reescalada", default_name, filtro
+        output_dir = prepare_output_directory(
+            self,
+            output_dir,
+            batch_count=len(self.batch_files),
+            prefix="Reescalado_Masivo_",
         )
-        if not ruta_destino:
+        if not output_dir:
             return
-        output_dir = os.path.dirname(ruta_destino)
+
+        total = len(self.batch_files)
 
         from core.ui.advanced_progress import AdvancedProgressDialog
-        progress = AdvancedProgressDialog("Reescalando imagen...", 1, self)
-        progress.show()
-        QApplication.processEvents()
-        try:
+        progress = AdvancedProgressDialog("Reescalando imágenes...", total, self)
+
+        def _process_one(file_path, used_paths):
+            nombre = os.path.basename(file_path)
+            base, ext = os.path.splitext(nombre)
+            ruta_destino = unique_output_path(output_dir, f"{base}_reescalado", ext, used_paths)
             resultado = ImageRescalerLogic.reescalar_imagen(
-                ruta_origen=self.image_path,
+                ruta_origen=file_path,
                 ruta_destino=ruta_destino,
                 modo=modo,
                 ancho_target=ancho,
                 alto_target=alto,
                 porcentaje=porcentaje,
                 mantener_aspecto=mantener_aspecto,
-                no_agrandar=no_agrandar
+                no_agrandar=no_agrandar,
             )
-        finally:
-            progress.close()
+            if str(resultado).startswith("✅"):
+                return "converted", ruta_destino, None
+            return "failed", None, str(resultado)
 
-        if "Error" in resultado:
-            QMessageBox.warning(self, "Error", resultado)
-        else:
-            QMessageBox.information(self, "Conversión", resultado)
-            try:
-                os.startfile(output_dir)
-            except AttributeError:
-                subprocess.Popen(['xdg-open', output_dir])
+        self.convert_button.setEnabled(False)
+        self.worker = BatchConversionWorker(
+            self.batch_files,
+            _process_one,
+            label_prefix="Reescalando imágenes...",
+            parent=self,
+        )
+        progress.pause_toggled.connect(self.worker.set_paused)
+        progress.cancel_requested.connect(self.worker.request_cancel)
+        self.worker.progress.connect(lambda idx, text: (progress.setLabelText(text), progress.setValue(idx)))
+
+        def _on_finished(summary: dict):
+            progress.finish_and_close()
+            self.convert_button.setEnabled(bool(self.batch_files))
+            converted = summary["converted"]
+            failed = summary["failed"]
+            errors = summary["errors"]
+            generated_files = summary["generated_files"]
+            was_cancelled = summary["was_cancelled"]
+
+            msg = f"Reescalados: {converted}\nFallidos: {failed}"
+            if errors:
+                preview = "\n".join(errors[:5])
+                if len(errors) > 5:
+                    preview += f"\n... y {len(errors) - 5} error(es) más."
+                msg += f"\n\nDetalle de errores:\n{preview}"
+
+            if was_cancelled:
+                QMessageBox.warning(
+                    self,
+                    "Conversión Cancelada",
+                    f"Proceso cancelado por el usuario.\nSe completaron {converted} archivos de {total} antes de cancelar.",
+                )
+            elif failed > 0 and converted == 0:
+                QMessageBox.critical(self, "Error en el reescalado", msg)
+            else:
+                QMessageBox.information(self, "Reescalado de imágenes", msg)
+
+            if converted > 0:
+                try:
+                    from core.ui.result_viewer import ResultViewerDialog
+                    viewer = ResultViewerDialog(output_dir, self, files=generated_files)
+                    viewer.exec()
+                except Exception:
+                    open_output_folder(output_dir)
+
+        self.worker.finished_batch.connect(_on_finished)
+        progress.show()
+        self.worker.start()
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
